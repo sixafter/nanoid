@@ -59,10 +59,10 @@ The documentation is also indexed on [Context7](https://context7.com/sixafter/pr
 To verify the integrity of the release tarball, you can use Cosign to check the signature against the public key.
 
 ```sh
-# Fetch the latest release tag from GitHub API (e.g., "v1.19.0")
+# Fetch the latest release tag from GitHub API (e.g., "v1.20.0")
 TAG=$(curl -s https://api.github.com/repos/sixafter/prng-chacha/releases/latest | jq -r .tag_name)
 
-# Remove leading "v" for filenames (e.g., "v1.19.0" -> "1.19.0")
+# Remove leading "v" for filenames (e.g., "v1.20.0" -> "1.20.0")
 VERSION=${TAG#v}
 
 # ---------------------------------------------------------------------
