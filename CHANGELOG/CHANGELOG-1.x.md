@@ -16,7 +16,19 @@ Date format: `YYYY-MM-DD`
 ### Removed
 ### Fixed
 ### Security
-- **risk:** Upgraded to `golang.org/x/crypto` `v0.59.0`.
+
+---
+## [1.68.0] - 2026-12-06
+
+### Added
+- **feature**: Add reference to [Context7](https://context7.com/sixafter/nanoid).
+
+### Changed
+### Deprecated
+### Removed
+### Fixed
+### Security
+- **risk:** Upgraded to `golang.org/x/crypto` `v0.60.0`.
 
 ---
 
@@ -1309,7 +1321,8 @@ Date format: `YYYY-MM-DD`
 ### Fixed
 ### Security
 
-[Unreleased]: https://github.com/sixafter/nanoid/compare/v1.67.0...HEAD
+[Unreleased]: https://github.com/sixafter/nanoid/compare/v1.68.0...HEAD
+[1.68.0]: https://github.com/sixafter/nanoid/compare/v1.67.0...v1.68.0
 [1.67.0]: https://github.com/sixafter/nanoid/compare/v1.66.0...v1.67.0
 [1.66.0]: https://github.com/sixafter/nanoid/compare/v1.65.1...v1.66.0
 [1.65.1]: https://github.com/sixafter/nanoid/compare/v1.65.0...v1.65.1

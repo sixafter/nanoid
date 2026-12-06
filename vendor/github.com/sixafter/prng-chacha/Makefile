@@ -24,7 +24,7 @@ all: deps update tidy vendor clean test
 
 .PHONY: deps
 deps: ## Get the dependencies and vendor
-	@scripts/go-deps.sh
+	@sbin/go-deps.sh
 
 .PHONY: test
 test: ## Execute unit tests
@@ -96,15 +96,15 @@ vuln: ## Check for vulnerabilities
 
 .PHONY: release-verify
 release-verify: ## Verify the release
-	@scripts/verify-release.sh
+	@sbin/verify-release.sh
 
 .PHONY: module-verify
 module-verify: ## Verify Go module integrity
-	@TAG=$(TAG) scripts/verify-mod.sh
+	@TAG=$(TAG) sbin/verify-mod.sh
 
 .PHONY: signature-verify
 signature-verify: ## Verify latest release's digital signatures
-	@scripts/verify-sig.sh
+	@sbin/verify-sig.sh
 
 .PHONY: help
 help: ## Display this help screen
