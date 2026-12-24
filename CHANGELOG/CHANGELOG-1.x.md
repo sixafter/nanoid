@@ -18,6 +18,22 @@ Date format: `YYYY-MM-DD`
 ### Security
 
 ---
+## [1.71.0] - 2026-12-24
+
+### Added
+### Changed
+- **debt:** Upgraded to [prng-chacha](https://github.com/sixafter/prng-chacha) [v1.23.0](https://github.com/sixafter/prng-chacha/releases/tag/v1.23.0)
+- **debt:** Upgraded to [aes-ctr-drbg](https://github.com/sixafter/aes-ctr-drbg) [v1.24.0](https://github.com/sixafter/aes-ctr-drbg/releases/tag/v1.24.0)
+- **debt:** Updated dependencies to latest stable versions.
+- **debt:** Updated year in copyright headers.
+
+### Deprecated
+### Removed
+### Fixed
+### Security
+- **risk:** Specify full `go version` in [go.mod](../go.mod).
+
+---
 ## [1.70.0] - 2026-12-17
 
 ### Added
@@ -1347,7 +1363,8 @@ Date format: `YYYY-MM-DD`
 ### Fixed
 ### Security
 
-[Unreleased]: https://github.com/sixafter/nanoid/compare/v1.70.0...HEAD
+[Unreleased]: https://github.com/sixafter/nanoid/compare/v1.71.0...HEAD
+[1.71.0]: https://github.com/sixafter/nanoid/compare/v1.70.0...v1.71.0
 [1.70.0]: https://github.com/sixafter/nanoid/compare/v1.69.0...v1.70.0
 [1.69.0]: https://github.com/sixafter/nanoid/compare/v1.68.0...v1.69.0
 [1.68.0]: https://github.com/sixafter/nanoid/compare/v1.67.0...v1.68.0
