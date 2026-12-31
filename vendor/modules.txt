@@ -1,7 +1,7 @@
-# github.com/sixafter/aes-ctr-drbg v1.24.0
+# github.com/sixafter/aes-ctr-drbg v1.25.0
 ## explicit; go 1.27.5
 github.com/sixafter/aes-ctr-drbg
-# github.com/sixafter/prng-chacha v1.23.0
+# github.com/sixafter/prng-chacha v1.24.1
 ## explicit; go 1.27.5
 github.com/sixafter/prng-chacha
 # github.com/stretchr/testify v1.12.1

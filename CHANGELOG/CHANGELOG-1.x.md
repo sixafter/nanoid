@@ -18,6 +18,24 @@ Date format: `YYYY-MM-DD`
 ### Security
 
 ---
+## [1.72.0] - 2026-12-31
+
+### Added
+### Changed
+- **debt:** Upgraded to [prng-chacha](https://github.com/sixafter/prng-chacha) [v1.24.1](https://github.com/sixafter/prng-chacha/releases/tag/v1.24.1)
+- **debt:** Upgraded to [aes-ctr-drbg](https://github.com/sixafter/aes-ctr-drbg) [v1.25.0](https://github.com/sixafter/aes-ctr-drbg/releases/tag/v1.25.0)
+- **debt:** Updated CI dependencies to latest stable versions.
+
+### Deprecated
+### Removed
+### Fixed
+- **defect:** Long IDs with a Unicode alphabet no longer panic.
+- **defect:** `NewGenerator` now uses AES-CTR-DRBG by default in FIPS mode instead of ChaCha20.
+- **defect:** Custom random readers that return short reads no longer produce predictable IDs.
+
+### Security
+
+---
 ## [1.71.0] - 2026-12-24
 
 ### Added
@@ -1363,7 +1381,8 @@ Date format: `YYYY-MM-DD`
 ### Fixed
 ### Security
 
-[Unreleased]: https://github.com/sixafter/nanoid/compare/v1.71.0...HEAD
+[Unreleased]: https://github.com/sixafter/nanoid/compare/v1.72.0...HEAD
+[1.72.0]: https://github.com/sixafter/nanoid/compare/v1.71.0...v1.72.0
 [1.71.0]: https://github.com/sixafter/nanoid/compare/v1.70.0...v1.71.0
 [1.70.0]: https://github.com/sixafter/nanoid/compare/v1.69.0...v1.70.0
 [1.69.0]: https://github.com/sixafter/nanoid/compare/v1.68.0...v1.69.0

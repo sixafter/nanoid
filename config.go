@@ -164,10 +164,14 @@ func WithAlphabet(alphabet string) Option {
 }
 
 // WithRandReader sets a custom random reader for the Interface.
-// By default, the Interface uses a cryptographically secure random number
-// generator (e.g., crypto/rand.Reader). However, in some cases, users might
-// want to provide their own source of randomness, such as for testing purposes
-// or to integrate with a different entropy source.
+// By default, the Interface uses the cryptographically secure random number
+// generator held by the package-level RandReader variable. However, in some cases,
+// users might want to provide their own source of randomness, such as for testing
+// purposes or to integrate with a different entropy source.
+//
+// The reader may return fewer bytes than requested; it is read again until the request
+// is satisfied. ID generation fails with the reader's error if it stops early, or with
+// io.ErrNoProgress if it repeatedly returns no data and no error.
 //
 // Parameters:
 //   - reader io.Reader: An implementation of io.Reader that supplies random data.
@@ -228,12 +232,18 @@ func WithLengthHint(hint uint16) Option {
 //	generator, err := nanoid.NewGenerator(nanoid.WithAutoRandReader())
 func WithAutoRandReader() Option {
 	return func(c *ConfigOptions) {
-		if fips140.Enabled() {
-			c.RandReader = ctrdrbg.Reader
-		} else {
-			c.RandReader = prng.Reader
-		}
+		c.RandReader = autoRandReader()
 	}
+}
+
+// autoRandReader returns the built-in random source appropriate for the current FIPS 140 mode:
+// AES-CTR-DRBG when FIPS mode is enabled, and the ChaCha20-based CSPRNG otherwise.
+func autoRandReader() io.Reader {
+	if fips140.Enabled() {
+		return ctrdrbg.Reader
+	}
+
+	return prng.Reader
 }
 
 // runtimeConfig defines the immutable runtime parameters used by the Nano ID generator.

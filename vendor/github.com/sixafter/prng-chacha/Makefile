@@ -104,7 +104,7 @@ module-verify: ## Verify Go module integrity
 
 .PHONY: signature-verify
 signature-verify: ## Verify latest release's digital signatures
-	@sbin/verify-sig.sh
+	@TAG=$(TAG) sbin/verify-sig.sh
 
 .PHONY: help
 help: ## Display this help screen
