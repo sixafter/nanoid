@@ -1092,3 +1092,159 @@ func TestGenerator_New(t *testing.T) {
 	is.NoError(err, "gen.New() should not return an error")
 	is.True(isValidID(id, alphabet), "Generated ID contains invalid characters")
 }
+
+// TestGenerateUnicodeLongerThanPooledBuffer verifies that Unicode IDs longer than the pooled
+// rune buffer are generated instead of panicking, and that lengths around the pool boundary
+// and subsequent short IDs are unaffected.
+func TestGenerateUnicodeLongerThanPooledBuffer(t *testing.T) {
+	t.Parallel()
+
+	const alphabet = "日本語文字"
+
+	for _, hint := range []uint16{1, DefaultLength, 256} {
+		t.Run(fmt.Sprintf("LengthHint_%d", hint), func(t *testing.T) {
+			t.Parallel()
+			is := assert.New(t)
+
+			gen, err := NewGenerator(WithAlphabet(alphabet), WithLengthHint(hint))
+			is.NoError(err)
+
+			cfg := gen.Config()
+			pooled := cfg.BufferSize() * cfg.BufferMultiplier()
+
+			// The trailing 1 checks that the pool still serves short IDs after oversized ones.
+			for _, length := range []int{pooled - 1, pooled, pooled + 1, pooled*10 + 3, 1} {
+				id, err := gen.NewWithLength(length)
+				is.NoError(err, "length %d", length)
+				is.Len([]rune(string(id)), length)
+				is.True(isValidID(id, alphabet), "length %d contains invalid characters", length)
+			}
+		})
+	}
+}
+
+// chunkReader is an io.Reader that emits the sequence 0, 1, 2, ... but never returns more than
+// max bytes per call. When remaining reaches zero it returns err. It returns (0, nil) on every
+// other call when stutter is set. The unused tail of p is poisoned so that any byte the reader
+// did not report is detectable in the output.
+type chunkReader struct {
+	err       error
+	max       int
+	remaining int
+	next      byte
+	stutter   bool
+	skipped   bool
+}
+
+// Read implements the io.Reader interface using short reads.
+func (r *chunkReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 0xFF
+	}
+	if r.stutter && !r.skipped {
+		r.skipped = true
+		return 0, nil
+	}
+	r.skipped = false
+	if r.remaining == 0 {
+		return 0, r.err
+	}
+	n := min(len(p), r.max, r.remaining)
+	for i := range n {
+		p[i] = r.next
+		r.next++
+	}
+	r.remaining -= n
+	return n, nil
+}
+
+// TestShortReadsAreCompleted verifies that a random source returning fewer bytes than requested
+// is read until the request is satisfied, so only bytes it actually produced reach the ID.
+func TestShortReadsAreCompleted(t *testing.T) {
+	t.Parallel()
+
+	// Both alphabets have 16 characters, so each byte b selects the character at index b % 16.
+	alphabets := map[string]string{
+		"ASCII":   "0123456789abcdef",
+		"Unicode": "日本語文字漢仮名交混書体読解力学",
+	}
+
+	for name, alphabet := range alphabets {
+		for _, stutter := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/Stutter_%t", name, stutter), func(t *testing.T) {
+				t.Parallel()
+				is := assert.New(t)
+
+				const length = 40
+				reader := &chunkReader{max: 3, remaining: length, err: io.EOF, stutter: stutter}
+				gen, err := NewGenerator(
+					WithAlphabet(alphabet),
+					WithRandReader(reader),
+					WithLengthHint(length),
+				)
+				is.NoError(err)
+
+				runes := []rune(alphabet)
+				expected := make([]rune, length)
+				for i := range expected {
+					expected[i] = runes[i%len(runes)]
+				}
+
+				id, err := gen.NewWithLength(length)
+				is.NoError(err)
+				is.Equal(string(expected), string(id), "ID must be built only from bytes the reader returned")
+			})
+		}
+	}
+}
+
+// TestShortReadsThatCannotBeCompleted verifies that generation fails, rather than returning a
+// predictable ID, when the random source stops before satisfying the request.
+func TestShortReadsThatCannotBeCompleted(t *testing.T) {
+	t.Parallel()
+
+	errSource := errors.New("entropy source failed")
+
+	tests := []struct {
+		reader   func() io.Reader
+		expected error
+		name     string
+	}{
+		{
+			name:     "source is exhausted",
+			reader:   func() io.Reader { return &chunkReader{max: 3, remaining: 7, err: io.EOF} },
+			expected: io.EOF,
+		},
+		{
+			name:     "source fails part way",
+			reader:   func() io.Reader { return &chunkReader{max: 3, remaining: 7, err: errSource} },
+			expected: errSource,
+		},
+		{
+			name:     "source never makes progress",
+			reader:   func() io.Reader { return &chunkReader{} },
+			expected: io.ErrNoProgress,
+		},
+	}
+
+	for _, tt := range tests {
+		for name, alphabet := range map[string]string{"ASCII": DefaultAlphabet, "Unicode": "日本語文"} {
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				is := assert.New(t)
+
+				gen, err := NewGenerator(WithAlphabet(alphabet), WithRandReader(tt.reader()))
+				is.NoError(err)
+				id, err := gen.New()
+				is.ErrorIs(err, tt.expected)
+				is.Equal(EmptyID, id)
+
+				gen, err = NewGenerator(WithAlphabet(alphabet), WithRandReader(tt.reader()))
+				is.NoError(err)
+				n, err := gen.Read(make([]byte, DefaultLength))
+				is.ErrorIs(err, tt.expected)
+				is.Zero(n)
+			})
+		}
+	}
+}

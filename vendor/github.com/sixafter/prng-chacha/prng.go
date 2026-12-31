@@ -34,6 +34,10 @@ var (
 	ErrMaxRekeyBackoffTooSmall   = fmt.Errorf("prng: MaxRekeyBackoff must be >= RekeyBackoff")
 )
 
+// maxBytesPerCipher is the most output that one ChaCha20 key and nonce can produce: 2^32 blocks
+// of 64 bytes (256 GiB). The cipher panics if asked for more.
+const maxBytesPerCipher uint64 = 1 << 38
+
 // Reader is a global, cryptographically secure random source.
 // It is initialized at package load time and is safe for concurrent use.
 // If initialization fails (e.g., crypto/rand is unavailable), the package will panic.
@@ -72,6 +76,12 @@ type Interface interface {
 	// the returned value to determine operational behavior without risk of
 	// secret exposure or race conditions.
 	Config() Config
+
+	// Stats returns the runtime statistics collected since this source was created.
+	//
+	// Statistics are collected only if enabled with WithStats; otherwise all
+	// values are zero.
+	Stats() Stats
 }
 
 // init sets up the package‐level Reader by creating a new pooled PRNG instance.
@@ -132,6 +142,8 @@ type reader struct {
 
 // Stats represents cumulative runtime metrics for a PRNG reader instance.
 // All fields are safe to read concurrently and reflect totals since creation.
+//
+// Statistics are collected only if enabled with WithStats; otherwise all fields are zero.
 type Stats struct {
 	// BytesGenerated is the total number of random bytes produced across all Read() calls.
 	BytesGenerated uint64
@@ -311,7 +323,7 @@ func (r *reader) Read(buf []byte) (int, error) {
 
 	// Delegate the actual generation of random bytes to the PRNG instance's Read method.
 	n, err := p.Read(buf)
-	if err == nil {
+	if err == nil && p.config.EnableStats {
 		r.bytesGenerated.Add(uint64(n))
 	}
 
@@ -321,9 +333,13 @@ func (r *reader) Read(buf []byte) (int, error) {
 // prng implements io.Reader using a ChaCha20 cipher stream and supports
 // asynchronous, nonblocking rotation of the underlying key/nonce pair.
 //
-// Each instance maintains its own ChaCha20 cipher (stored atomically), a
-// scratch buffer for encryption, and internal counters to enforce a
-// “forward secrecy” rekey after a configurable output threshold.
+// Each instance maintains its own ChaCha20 cipher, a scratch buffer for
+// encryption, and internal counters to enforce a “forward secrecy” rekey
+// after a configurable output threshold.
+//
+// An instance is owned by one goroutine at a time (see reader.Read). Only that
+// owner may touch cipher, zero, and usage. The background rekey goroutine does not
+// own the instance and must communicate solely through next and rekeying.
 type prng struct {
 	// config holds a pointer to this PRNG instance’s configuration parameters.
 	// It provides tunable settings such as MaxBytesPerKey (keystream rotation threshold)
@@ -332,9 +348,13 @@ type prng struct {
 
 	rotationCounter *atomic.Uint64
 
-	// cipher holds the active *chacha20.Cipher. We use atomic.Value so that
-	// loads and stores of the cipher pointer are safe and nonblocking.
-	cipher atomic.Value
+	// cipher is the active cipher. It is used, replaced, and wiped only by the
+	// goroutine that owns this instance, so it can never be wiped while in use.
+	cipher *chacha20.Cipher
+
+	// next holds a replacement cipher prepared by asyncRekey, or nil if there is none.
+	// The next call to Read installs it.
+	next atomic.Pointer[chacha20.Cipher]
 
 	// zero is a one‐off buffer of zeros used as plaintext for XORKeyStream.
 	// We grow it as needed; since each prng is single‐goroutine‐owned from the pool,
@@ -342,13 +362,19 @@ type prng struct {
 	zero []byte
 
 	// usage tracks the total number of bytes output under the current key.
-	// Once usage exceeds maxBytesPerKey, we trigger an asynchronous rekey.
-	// This is incremented atomically in Read().
+	// It never exceeds maxBytesPerCipher; Read replaces the cipher first.
+	// If key rotation is enabled, we also trigger an asynchronous rekey once
+	// usage exceeds MaxBytesPerKey.
 	usage uint64
 
-	// rekeying is a 0/1 flag (set via atomic CAS) to ensure only one
-	// background goroutine at a time performs the expensive rekey operation.
-	rekeying uint32
+	// rekeying is a 0/1 flag (set via atomic CAS) to ensure only one rekey is
+	// in progress at a time. It stays set until the replacement cipher is
+	// installed, or until asyncRekey gives up.
+	rekeying atomic.Uint32
+
+	// Pad to 128 bytes so that no two instances share a cache line. Read updates usage
+	// every time, which would otherwise slow down reads on other cores.
+	_ [56]byte
 }
 
 // Read fills the provided byte slice `b` with cryptographically secure random data.
@@ -358,8 +384,20 @@ func (p *prng) Read(buf []byte) (int, error) {
 		return 0, nil
 	}
 
-	// Atomically retrieve the active cipher stream.
-	stream := p.cipher.Load().(*chacha20.Cipher)
+	// Switch to the replacement cipher, if a background rekey has prepared one.
+	if p.next.Load() != nil {
+		p.installNextCipher()
+	}
+
+	// Replace the cipher if it cannot produce n more bytes, because an exhausted cipher panics.
+	if uint64(n) > maxBytesPerCipher-p.usage {
+		stream, err := newCipher()
+		if err != nil {
+			return 0, err
+		}
+		p.replaceCipher(stream)
+	}
+	stream := p.cipher
 
 	// Generate random output based on configuration.
 	if p.config.UseZeroBuffer {
@@ -376,23 +414,41 @@ func (p *prng) Read(buf []byte) (int, error) {
 		stream.XORKeyStream(buf, buf)
 	}
 
-	// Optionally, track key usage and trigger rekeying.
-	if p.config.EnableKeyRotation {
-		// Atomically increment usage counter by n bytes.
-		atomic.AddUint64(&p.usage, uint64(n))
-		// If usage exceeds threshold, attempt async rekey.
-		if atomic.LoadUint64(&p.usage) > p.config.MaxBytesPerKey {
-			if atomic.CompareAndSwapUint32(&p.rekeying, 0, 1) {
-				go p.asyncRekey()
-			}
+	p.usage += uint64(n)
+
+	// If key rotation is enabled and usage exceeds the threshold, attempt async rekey.
+	if p.config.EnableKeyRotation && p.usage > p.config.MaxBytesPerKey {
+		if p.rekeying.CompareAndSwap(0, 1) {
+			go p.asyncRekey()
 		}
 	}
 
 	return n, nil
 }
 
+// installNextCipher replaces the active cipher with the one prepared by asyncRekey,
+// wipes the old cipher's key material, and allows further rekeys.
+//
+// It must be called only by the goroutine that owns p, and only when p.next is non-nil.
+func (p *prng) installNextCipher() {
+	p.replaceCipher(p.next.Swap(nil))
+	p.rekeying.Store(0)
+}
+
+// replaceCipher makes stream the active cipher and wipes the old cipher's key material.
+// It must be called only by the goroutine that owns p.
+func (p *prng) replaceCipher(stream *chacha20.Cipher) {
+	old := p.cipher
+	p.cipher = stream
+	p.usage = 0
+
+	// Wipe the memory of the old cipher (zero out struct fields).
+	*old = chacha20.Cipher{}
+}
+
 // Stats returns runtime statistics about this PRNG instance, including
-// total bytes generated and key rotations performed.
+// total bytes generated and key rotations performed. All values are zero
+// unless statistics are enabled with WithStats.
 func (r *reader) Stats() Stats {
 	return Stats{
 		BytesGenerated: r.bytesGenerated.Load(),
@@ -403,8 +459,8 @@ func (r *reader) Stats() Stats {
 // newPRNG creates and returns a fully initialized prng instance.
 //
 // This function generates a fresh cipher using a cryptographically secure random key and nonce,
-// securely zeroes out any sensitive seed material, and stores the cipher in an atomic.Value for lock-free
-// access by Read(). If configured, it pre-allocates a zero buffer for optimized XORKeyStream usage.
+// securely zeroes out any sensitive seed material, and stores the cipher for use by Read().
+// If configured, it pre-allocates a zero buffer for optimized XORKeyStream usage.
 // Returns an error if cipher setup fails.
 //
 // Parameters:
@@ -432,13 +488,11 @@ func newPRNG(config *Config, rotationCounter *atomic.Uint64) (*prng, error) {
 
 	// Initialize the PRNG instance with the selected configuration and zero buffer.
 	p := &prng{
+		cipher:          stream,
 		zero:            zero,
 		config:          config,
 		rotationCounter: rotationCounter,
 	}
-
-	// Store the cipher stream atomically for lock-free, concurrent access in Read().
-	p.cipher.Store(stream)
 
 	// Return the initialized PRNG to the caller.
 	return p, nil
@@ -488,25 +542,22 @@ func newCipher() (*chacha20.Cipher, error) {
 	return stream, nil
 }
 
-// asyncRekey performs an asynchronous, non-blocking rotation of the internal ChaCha20 cipher.
+// asyncRekey prepares a replacement for the internal ChaCha20 cipher without blocking readers.
 //
 // This method is invoked when the PRNG's per-key usage threshold is exceeded. It runs in its own
 // goroutine, and attempts to rekey the PRNG up to Config.MaxRekeyAttempts times, doubling the
 // backoff after each failure (jittered by a random value for each attempt).
 //
-// On each attempt, the function captures the current cipher pointer so that it can zero out the
-// old cipher (removing key/counter material) after a successful rekey. If all attempts fail,
-// the function leaves the existing cipher in place and simply exits. The rekeying flag is always
-// cleared before returning to allow future rekey attempts.
+// The new cipher is published through p.next, and the next Read installs it and wipes the old one.
+// This function must not touch the active cipher: the instance is already back in the pool, so a
+// concurrent Read may be generating output from it. Wiping it here would make that Read emit the
+// predictable keystream of an all-zero key.
+//
+// If all attempts fail, the existing cipher stays in place and the rekeying flag is cleared to allow
+// future rekey attempts. On success, the flag stays set until the new cipher is installed.
 func (p *prng) asyncRekey() {
-	// Always clear the rekeying flag when this goroutine exits, so rekey can be attempted again.
-	defer atomic.StoreUint32(&p.rekeying, 0)
-
 	// Start with the configured base backoff duration.
 	base := p.config.RekeyBackoff
-
-	// Track the previous cipher pointer for secure wiping after rotation.
-	var old *chacha20.Cipher
 
 	// Determine the maximum allowed backoff (with fallback to default).
 	maxBackoff := p.config.MaxRekeyBackoff
@@ -515,25 +566,16 @@ func (p *prng) asyncRekey() {
 	}
 
 	for i := 0; i < p.config.MaxRekeyAttempts; i++ {
-		// Capture the currently active cipher pointer for later zeroization.
-		old = p.cipher.Load().(*chacha20.Cipher)
-
 		// Attempt to create a new ChaCha20 cipher (with a new key and nonce).
 		stream, err := newCipher()
 		if err == nil {
-			// Store the new cipher atomically.
-			p.cipher.Store(stream)
-
-			// Reset usage count for new key/nonce.
-			atomic.StoreUint64(&p.usage, 0)
-
 			// Increment reader-level counter
-			if p.rotationCounter != nil {
+			if p.config.EnableStats && p.rotationCounter != nil {
 				p.rotationCounter.Add(1)
 			}
 
-			// Wipe the memory of the old cipher (zero out struct fields).
-			*old = chacha20.Cipher{}
+			// Hand the new cipher to the next Read. p must not be touched after this.
+			p.next.Store(stream)
 
 			// Rekey successful; exit the function.
 			return
@@ -560,5 +602,6 @@ func (p *prng) asyncRekey() {
 		}
 	}
 
-	// All attempts to rekey failed; function exits with existing cipher in place.
+	// All attempts to rekey failed; keep the existing cipher and allow another rekey.
+	p.rekeying.Store(0)
 }

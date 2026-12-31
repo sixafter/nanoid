@@ -8,11 +8,10 @@ package nanoid
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"sync"
 	"unicode/utf8"
 	"unsafe"
-
-	"github.com/sixafter/prng-chacha"
 )
 
 var (
@@ -20,7 +19,11 @@ var (
 	Generator Interface
 
 	// RandReader is the default random number generator used for generating IDs.
-	RandReader = prng.Reader
+	//
+	// Its initial value follows the FIPS 140 mode detected at program startup: AES-CTR-DRBG when
+	// FIPS mode is enabled, and a ChaCha20-based CSPRNG otherwise. NewGenerator uses its current
+	// value unless WithRandReader or WithAutoRandReader is supplied.
+	RandReader = autoRandReader()
 
 	// Ensure that generator implements the Interface.
 	_ Interface = (*generator)(nil)
@@ -46,6 +49,10 @@ const (
 	// and the probability of successful ID generation, especially when using
 	// non-power-of-two alphabets.
 	maxAttemptsMultiplier = 10
+
+	// maxEmptyReads bounds the number of consecutive reads that may return no data and
+	// no error before a random source is considered stalled.
+	maxEmptyReads = 100
 
 	// MinAlphabetLength sets the minimum permissible number of unique characters
 	// in the alphabet used for Nano ID generation. An alphabet with fewer than
@@ -374,8 +381,16 @@ func (g *generator) NewWithLength(length int) (ID, error) {
 
 	// Unicode Mode: Use a pooled buffer for runes to minimize allocations and reduce GC pressure.
 	idBufferPtr := g.idPool.Get().(*[]rune) // Get a pooled buffer pointer from the sync.Pool.
-	idBuffer := (*idBufferPtr)[:length]     // Slice the buffer to the required length.
 	defer g.idPool.Put(idBufferPtr)         // Ensure the buffer is returned to the pool after use.
+
+	idBuffer := *idBufferPtr
+	if length <= cap(idBuffer) {
+		idBuffer = idBuffer[:length] // Slice the buffer to the required length.
+	} else {
+		// The pooled buffer is sized from the length hint and cannot hold this ID. Use a one-off
+		// buffer, which is deliberately not pooled so that a rare long ID does not pin its memory.
+		idBuffer = make([]rune, length)
+	}
 
 	if err := g.newUnicode(length, idBuffer); err != nil {
 		// Propagate errors from ID generation (randomness failure, pool issues, etc).
@@ -507,9 +522,16 @@ func (g *generator) newASCII(length int, idBuffer []byte) error {
 		}
 
 		// Refill the entropy buffer with secure random bytes.
-		if _, err := g.config.randReader.Read(randomBytes[:neededBytes]); err != nil {
+		n, err := g.config.randReader.Read(randomBytes[:neededBytes])
+		if err != nil {
 			// Propagate any error from the random reader.
 			return err
+		}
+		if n < neededBytes {
+			// Short read: the rest of the pooled buffer is stale and must not be used as entropy.
+			if err = readRemaining(g.config.randReader, randomBytes[n:neededBytes]); err != nil {
+				return err
+			}
 		}
 
 		// Use each segment of random bytes to select characters from the alphabet.
@@ -581,9 +603,16 @@ func (g *generator) newUnicode(length int, idBuffer []rune) error {
 		}
 
 		// Refill the entropy buffer with secure random bytes.
-		if _, err := g.config.randReader.Read(randomBytes[:neededBytes]); err != nil {
+		n, err := g.config.randReader.Read(randomBytes[:neededBytes])
+		if err != nil {
 			// Propagate any error from the random reader.
 			return err
+		}
+		if n < neededBytes {
+			// Short read: the rest of the pooled buffer is stale and must not be used as entropy.
+			if err = readRemaining(g.config.randReader, randomBytes[n:neededBytes]); err != nil {
+				return err
+			}
 		}
 
 		// Use each segment of random bytes to select runes from the alphabet.
@@ -602,6 +631,41 @@ func (g *generator) newUnicode(length int, idBuffer []rune) error {
 	// If unable to generate a full ID within the allowed attempts, return an error.
 	if cursor < length {
 		return ErrExceededMaxAttempts
+	}
+
+	return nil
+}
+
+// readRemaining fills buf from r after an initial short read.
+//
+// The io.Reader contract allows a reader to return fewer bytes than requested without an error.
+// This function is the slow path for such readers; it is kept out of the generation loops so that
+// sources that always fill the buffer, including the built-in ones, pay only for a length check.
+//
+// Unlike io.ReadFull, errors are returned exactly as reported by r, and a reader that repeatedly
+// returns no data and no error does not cause an infinite loop.
+//
+// Parameters:
+//   - r: The random source to read from.
+//   - buf: The buffer to fill completely.
+//
+// Returns:
+//   - error: Any error returned by r, or io.ErrNoProgress if r repeatedly returns no data.
+func readRemaining(r io.Reader, buf []byte) error {
+	emptyReads := 0
+	for len(buf) > 0 {
+		n, err := r.Read(buf)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			buf = buf[n:]
+			emptyReads = 0
+			continue
+		}
+		if emptyReads++; emptyReads >= maxEmptyReads {
+			return io.ErrNoProgress
+		}
 	}
 
 	return nil

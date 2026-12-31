@@ -8,8 +8,8 @@ module github.com/sixafter/nanoid
 go 1.27.5
 
 require (
-	github.com/sixafter/aes-ctr-drbg v1.24.0
-	github.com/sixafter/prng-chacha v1.23.0
+	github.com/sixafter/aes-ctr-drbg v1.25.0
+	github.com/sixafter/prng-chacha v1.24.1
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001
 )

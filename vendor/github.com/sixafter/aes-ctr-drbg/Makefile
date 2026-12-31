@@ -31,8 +31,8 @@ test: ## Execute unit tests
 	$(GO_TEST) -v ./...
 
 .PHONY: fuzz
-fuzz: ## Run each Go fuzz test individually (10s per test)
-	@for fuzz in Fuzz_Reader_Read Fuzz_Reader_Concurrent Fuzz_NewReader_AllOptions Fuzz_NewReader_Personalization Fuzz_NewReader_Buffers; do \
+fuzz: ## Run each Go fuzz test individually (FUZZTIME per test, default 25s)
+	@for fuzz in Fuzz_Reader_Read Fuzz_Reader_Concurrent Fuzz_NewReader_AllOptions Fuzz_NewReader_Personalization Fuzz_NewReader_Buffers Fuzz_ReadWithAdditionalInput Fuzz_Reseed_Concurrency Fuzz_Counter_Overflow Fuzz_Config_FunctionalOptions_Combinatorics; do \
 		echo "===> Fuzzing $$fuzz"; \
 		$(GO_TEST) -v -fuzz=$$fuzz -fuzztime=$(FUZZTIME) || exit $$?; \
 	done

@@ -30,6 +30,7 @@ import (
 //   - EnableKeyRotation: Whether to enable automatic key rotation (default: false).
 //   - UseZeroBuffer: Whether to use a zero-filled buffer for ChaCha20 XORKeyStream.
 //   - DefaultBufferSize: Initial internal buffer size for zero buffer operations.
+//   - EnableStats: Whether to collect runtime statistics (default: false).
 type Config struct {
 	// MaxBytesPerKey is the maximum number of bytes generated per key/nonce before triggering automatic rekeying.
 	//
@@ -70,6 +71,13 @@ type Config struct {
 	// If true, Read uses an internal buffer of zeroes for output; if false, in-place XOR is used (faster).
 	// Defaults to false.
 	UseZeroBuffer bool
+
+	// EnableStats controls whether the reader collects the runtime statistics reported by Stats.
+	//
+	// Collecting statistics updates counters shared by all goroutines on every Read, which
+	// reduces throughput under concurrent load. It does not affect key rotation or output.
+	// If false, all statistics remain zero. Defaults to false for performance.
+	EnableStats bool
 
 	// DefaultBufferSize specifies the initial capacity of the internal buffer used for zero-filled XOR operations.
 	//
@@ -139,6 +147,7 @@ const (
 //   - EnableKeyRotation: false
 //   - UseZeroBuffer: false
 //   - DefaultBufferSize: 64
+//   - EnableStats: false
 //
 // Example usage:
 //
@@ -153,6 +162,7 @@ func DefaultConfig() Config {
 		UseZeroBuffer:     false,
 		EnableKeyRotation: false,
 		DefaultBufferSize: defaultBufferSize,
+		EnableStats:       false,
 		// Use of GOMAXPROCS is CPU limit-aware.
 		// Ref: https://github.com/golang/go/issues/73193
 		Shards: runtime.GOMAXPROCS(0),
@@ -240,6 +250,15 @@ func WithZeroBuffer(enable bool) Option {
 func WithDefaultBufferSize(n int) Option {
 	return func(cfg *Config) {
 		cfg.DefaultBufferSize = n
+	}
+}
+
+// WithStats returns an Option that enables or disables collection of runtime statistics (see Stats).
+//
+// Enabling statistics reduces throughput under concurrent load. If disabled, all statistics remain zero.
+func WithStats(enable bool) Option {
+	return func(cfg *Config) {
+		cfg.EnableStats = enable
 	}
 }
 
