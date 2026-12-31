@@ -23,7 +23,7 @@ Date format: `YYYY-MM-DD`
 ### Added
 ### Changed
 - **debt:** Upgraded to [prng-chacha](https://github.com/sixafter/prng-chacha) [v1.24.1](https://github.com/sixafter/prng-chacha/releases/tag/v1.24.1)
-- **debt:** Upgraded to [aes-ctr-drbg](https://github.com/sixafter/aes-ctr-drbg) [v1.24.0](https://github.com/sixafter/aes-ctr-drbg/releases/tag/v1.25.0)
+- **debt:** Upgraded to [aes-ctr-drbg](https://github.com/sixafter/aes-ctr-drbg) [v1.25.0](https://github.com/sixafter/aes-ctr-drbg/releases/tag/v1.25.0)
 - **debt:** Updated CI dependencies to latest stable versions.
 
 ### Deprecated
